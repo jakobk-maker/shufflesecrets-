@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Loops</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #0e0e10; color: #eee;
+    font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+  }
+
+  /* Video Canvas Stage */
+  #stage-wrap {
+    position: relative; width: 100%; max-width: 960px; aspect-ratio: 16 / 9;
+    background: #050506; border-bottom: 1px solid #222; overflow: hidden;
+  }
+  canvas {
+    width: 100%; height: 100%; display: block; object-fit: contain;
+  }
+  #fs-btn {
+    position: absolute; bottom: 12px; right: 12px;
+    background: rgba(14, 14, 16, 0.7); border: 1px solid #333; color: #ccc;
+    padding: 6px 10px; border-radius: 6px; font-size: .8rem; cursor: pointer;
+    opacity: 0; transition: opacity .2s, background .15s;
+  }
+  #stage-wrap:hover #fs-btn { opacity: 1; }
+  #fs-btn:hover { background: #eee; color: #0e0e10; }
+
+  /* Controls Container */
+  main { width: 100%; max-width: 540px; padding: 24px 20px 48px; }
+  
+  .transport { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
+  button.circle {
+    flex: none; width: 52px; height: 52px; border-radius: 50%; border: 2px solid #eee;
+    background: transparent; color: #eee; font-size: 1.2rem; cursor: pointer;
+    transition: background .15s, color .15s; display: grid; place-items: center;
+  }
+  button.circle:hover:not(:disabled) { background: #eee; color: #0e0e10; }
+  button.circle:disabled { opacity: .35; cursor: default; }
+
+  button.pill {
+    padding: 8px 14px; border-radius: 20px; border: 1px solid #333;
+    background: #161619; color: #aaa; font: inherit; font-size: .85rem; cursor: pointer;
+    transition: all .15s;
+  }
+  button.pill:hover { border-color: #666; color: #eee; }
+  button.pill.active { background: #eee; color: #0e0e10; border-color: #eee; font-weight: 500; }
+
+  /* Sliders & Settings Panel */
+  .panel {
+    background: #141417; border: 1px solid #222; border-radius: 10px;
+    padding: 16px; display: flex; flex-direction: column; gap: 16px; margin-bottom: 18px;
+  }
+  .control-row { display: flex; flex-direction: column; gap: 6px; }
+  .control-header { display: flex; justify-content: space-between; font-size: .85rem; color: #bbb; }
+  .control-header span.val { color: #fff; font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; accent-color: #eee; cursor: pointer; margin: 0; }
+
+  #status { font-size: .82rem; color: #888; min-height: 1.2em; margin-bottom: 14px; text-align: center; }
+
+  /* Tracklist */
+  ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid #222; }
+  li button {
+    width: 100%; text-align: left; padding: 12px 8px; background: none; border: 0;
+    border-bottom: 1px solid #222; color: #bbb; font: inherit; font-size: .92rem; cursor: pointer;
+    display: flex; align-items: center; gap: 12px;
+  }
+  li button:hover { background: #17171a; }
+  li.active button { color: #fff; background: #1b1b1f; }
+  .mark { width: 1em; text-align: center; color: #777; }
+  li.active .mark { color: #fff; }
+</style>
+</head>
+<body>
+
+<div id="stage-wrap">
+  <canvas id="canvas"></canvas>
+  <button id="fs-btn" title="Fullscreen">⛶ Fullscreen</button>
+</div>
+
+<main>
+  <div class="transport">
+    <button id="play" class="circle" disabled aria-label="Play">&#9654;</button>
+    <button id="next" class="pill" disabled>Skip &#9654;&#9654;</button>
+    <button id="shuffle" class="pill active">Shuffle: On</button>
+    <button id="mute" class="pill">Muted</button>
+  </div>
+
+  <div class="panel">
+    <div class="control-row">
+      <div class="control-header">
+        <span>Playback Speed</span>
+        <span class="val" id="speed-val">0.50x</span>
+      </div>
+      <!-- Minimum 0.05x (5% speed) up to 1.5x -->
+      <input id="speed" type="range" min="0.05" max="1.5" step="0.01" value="0.5">
+    </div>
+
+    <div class="control-row">
+      <div class="control-header">
+        <span>Ghosting / Motion Trail</span>
+        <span class="val" id="ghost-val">75%</span>
+      </div>
+      <!-- 0 = crisp frames, 0.96 = heavy dreamy persistence -->
+      <input id="ghost" type="range" min="0" max="0.96" step="0.01" value="0.75">
+    </div>
+
+    <div class="control-row">
+      <div class="control-header">
+        <span>Transition Crossfade</span>
+        <span class="val" id="fade-val">3.0s</span>
+      </div>
+      <!-- 0 = straight hard cut, up to 8 seconds smooth crossfade -->
+      <input id="fade" type="range" min="0" max="8" step="0.2" value="3.0">
+    </div>
+  </div>
+
+  <div id="status">Scanning repository for videos…</div>
+  <ul id="list"></ul>
+</main>
+
+<script>
+  // --- REPO CONFIGURATION ---
+  const OWNER  = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "jakobk-maker";
+  const REPO   = location.hostname.endsWith(".github.io") ? (location.pathname.split("/")[1] || "nonmineloop") : "nonmineloop";
+  const BRANCH = "main";
+  const FOLDER = "videos"; // Folder name in your repo (use "" for root directory)
+  const EXTS   = /\.(mp4|webm|mov|m4v|ogv)$/i;
+
+  // --- DOM ELEMENTS ---
+  const stageWrap = document.getElementById("stage-wrap");
+  const canvas    = document.getElementById("canvas");
+  const ctx       = canvas.getContext("2d", { alpha: false });
+  const fsBtn     = document.getElementById("fs-btn");
+
+  const playBtn    = document.getElementById("play");
+  const nextBtn    = document.getElementById("next");
+  const shuffleBtn = document.getElementById("shuffle");
+  const muteBtn    = document.getElementById("mute");
+  const speedEl    = document.getElementById("speed");
+  const ghostEl    = document.getElementById("ghost");
+  const fadeEl     = document.getElementById("fade");
+
+  const speedVal = document.getElementById("speed-val");
+  const ghostVal = document.getElementById("ghost-val");
+  const fadeVal  = document.getElementById("fade-val");
+  const statusEl = document.getElementById("status");
+  const listEl   = document.getElementById("list");
+
+  // --- STATE ---
+  let videos = [];
+  let currentIdx = -1;
+  let shuffle = true;
+  let muted = true;
+  let playing = false;
+
+  // Dual video elements for seamless crossfading
+  const decks = [createDeck(), createDeck()];
+  let activeDeck = 0;
+  let isCrossfading = false;
+  let fadeProgress = 0;
+  let lastFrameTime = performance.now();
+
+  function createDeck() {
+    const v = document.createElement("video");
+    v.crossOrigin = "anonymous";
+    v.playsInline = true;
+    v.muted = true;
+    v.preload = "auto";
+    return v;
+  }
+
+  const prettyName = f => decodeURIComponent(f).replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
+
+  // --- GITHUB API LOADER ---
+  async function loadList() {
+    try {
+      const pathPart = FOLDER ? `${FOLDER}` : "";
+      const url = `https://api.github.com/repos/${OWNER}/${REPO}/contents/${pathPart}?ref=${BRANCH}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status} (Make sure '${FOLDER}' folder exists)`);
+      const items = await res.json();
+      
+      videos = items
+        .filter(i => i.type === "file" && EXTS.test(i.name))
+        .map(i => ({
+          name: i.name,
+          url: FOLDER ? `${encodeURIComponent(FOLDER)}/${encodeURIComponent(i.name)}` : encodeURIComponent(i.name)
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+
+      if (!videos.length) {
+        statusEl.textContent = `No video files found in /${FOLDER || "root"}.`;
+        return;
+      }
+
+      renderList();
+      playBtn.disabled = false;
+      nextBtn.disabled = false;
+      statusEl.textContent = "Ready — press Play or pick a clip";
+      
+      // Preload first video silently
+      const startIdx = shuffle ? Math.floor(Math.random() * videos.length) : 0;
+      prepareClip(startIdx, false);
+    } catch (e) {
+      statusEl.textContent = "Error: " + e.message;
+    }
+  }
+
+  function renderList() {
+    listEl.innerHTML = "";
+    videos.forEach((v, i) => {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.innerHTML = '<span class="mark">&#9654;</span><span></span>';
+      b.lastChild.textContent = prettyName(v.name);
+      b.addEventListener("click", () => triggerTransition(i));
+      li.appendChild(b);
+      listEl.appendChild(li);
+    });
+  }
+
+  function updateUI() {
+    [...listEl.children].forEach((li, i) => {
+      li.classList.toggle("active", i === currentIdx);
+      li.querySelector(".mark").innerHTML = (i === currentIdx && playing) ? "&#9835;" : "&#9654;";
+    });
+    playBtn.innerHTML = playing ? "&#10074;&#10074;" : "&#9654;";
+    playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
+  }
+
+  function getNextIndex() {
+    if (videos.length <= 1) return 0;
+    if (!shuffle) return (currentIdx + 1) % videos.length;
+    let next;
+    do { next = Math.floor(Math.random() * videos.length); } while (next === currentIdx);
+    return next;
+  }
+
+  // --- PLAYBACK & CROSSFADE ENGINE ---
+  function prepareClip(index, autoPlay = true) {
+    currentIdx = index;
+    const deck = decks[activeDeck];
+    deck.src = videos[index].url;
+    deck.playbackRate = parseFloat(speedEl.value);
+    deck.muted = muted;
+    deck.load();
+    
+    deck.onloadedmetadata = () => {
+      if (deck.videoWidth && deck.videoHeight) {
+        canvas.width = deck.videoWidth;
+        canvas.height = deck.videoHeight;
+      }
+      if (autoPlay) {
+        deck.play().then(() => {
+          playing = true;
+          statusEl.textContent = "Playing: " + prettyName(videos[currentIdx].name);
+          updateUI();
+        }).catch(() => {});
+      }
+    };
+    updateUI();
+  }
+
+  function triggerTransition(targetIdx = getNextIndex()) {
+    if (!videos.length) return;
+    const fadeDuration = parseFloat(fadeEl.value);
+    const outgoing = decks[activeDeck];
+    const incomingIdx = (activeDeck + 1) % 2;
+    const incoming = decks[incomingIdx];
+
+    currentIdx = targetIdx;
+    incoming.src = videos[targetIdx].url;
+    incoming.playbackRate = parseFloat(speedEl.value);
+    incoming.muted = muted;
+    incoming.currentTime = 0;
+
+    incoming.play().then(() => {
+      activeDeck = incomingIdx;
+      playing = true;
+      statusEl.textContent = "Playing: " + prettyName(videos[currentIdx].name);
+      updateUI();
+
+      if (fadeDuration <= 0.05 || outgoing.paused) {
+        // Straight hard cut
+        outgoing.pause();
+        isCrossfading = false;
+        fadeProgress = 0;
+      } else {
+        // Start smooth crossfade
+        isCrossfading = true;
+        fadeProgress = 0;
+      }
+    }).catch(e => {
+      statusEl.textContent = "Playback blocked — click Play";
+    });
+  }
+
+  // --- GHOSTING & RENDER LOOP ---
+  function drawVideoCover(video, alpha) {
+    if (video.readyState < 2) return;
+    ctx.globalAlpha = alpha;
+    
+    // Fit video cleanly inside canvas aspect ratio
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const cw = canvas.width, ch = canvas.height;
+    const scale = Math.max(cw / vw, ch / vh);
+    const w = vw * scale, h = vh * scale;
+    const x = (cw - w) / 2, y = (ch - h) / 2;
+    
+    ctx.drawImage(video, x, y, w, h);
+  }
+
+  function renderLoop(now) {
+    const dt = (now - lastFrameTime) / 1000;
+    lastFrameTime = now;
+
+    const currentVid = decks[activeDeck];
+    const previousVid = decks[(activeDeck + 1) % 2];
+    const speed = parseFloat(speedEl.value);
+    const ghostAmount = parseFloat(ghostEl.value); // 0 = no trail, 0.96 = heavy trail
+    const fadeDuration = parseFloat(fadeEl.value);
+
+    // Check if current video is nearing its end to trigger next clip
+    if (playing && !isCrossfading && currentVid.duration && !isNaN(currentVid.duration)) {
+      // Account for slow playback rate so crossfade finishes right as clip ends
+      const realTimeLeft = (currentVid.duration - currentVid.currentTime) / speed;
+      const triggerWindow = Math.max(fadeDuration, 0.15);
+      if (realTimeLeft <= triggerWindow) {
+        triggerTransition();
+      }
+    }
+
+    if (playing) {
+      // 1. Frame persistence (Ghosting):
+      // Instead of clearing the canvas completely, draw the new frame with partial opacity
+      // so previous frames linger and blend into a smooth, ghostly motion trail.
+      const frameOpacity = 1 - ghostAmount;
+
+      if (isCrossfading && fadeDuration > 0) {
+        fadeProgress += dt / fadeDuration;
+        if (fadeProgress >= 1) {
+          fadeProgress = 1;
+          isCrossfading = false;
+          previousVid.pause();
+        }
+        drawVideoCover(previousVid, (1 - fadeProgress) * frameOpacity);
+        drawVideoCover(currentVid, fadeProgress * frameOpacity);
+      } else {
+        drawVideoCover(currentVid, frameOpacity);
+      }
+      ctx.globalAlpha = 1.0;
+    }
+
+    requestAnimationFrame(renderLoop);
+  }
+
+  // --- CONTROLS & EVENTS ---
+  playBtn.addEventListener("click", () => {
+    const deck = decks[activeDeck];
+    if (!deck.src && videos.length) {
+      prepareClip(0, true);
+      return;
+    }
+    if (playing) {
+      decks.forEach(d => d.pause());
+      playing = false;
+      statusEl.textContent = "Paused";
+    } else {
+      deck.play();
+      if (isCrossfading) decks[(activeDeck + 1) % 2].play();
+      playing = true;
+      statusEl.textContent = "Playing: " + prettyName(videos[currentIdx].name);
+    }
+    updateUI();
+  });
+
+  nextBtn.addEventListener("click", () => triggerTransition());
+
+  shuffleBtn.addEventListener("click", () => {
+    shuffle = !shuffle;
+    shuffleBtn.textContent = `Shuffle: ${shuffle ? "On" : "Off"}`;
+    shuffleBtn.classList.toggle("active", shuffle);
+  });
+
+  muteBtn.addEventListener("click", () => {
+    muted = !muted;
+    decks.forEach(d => d.muted = muted);
+    muteBtn.textContent = muted ? "Muted" : "Sound On";
+    muteBtn.classList.toggle("active", !muted);
+  });
+
+  speedEl.addEventListener("input", () => {
+    const val = parseFloat(speedEl.value);
+    speedVal.textContent = val.toFixed(2) + "x";
+    decks.forEach(d => d.playbackRate = val);
+  });
+
+  ghostEl.addEventListener("input", () => {
+    const pct = Math.round((parseFloat(ghostEl.value) / 0.96) * 100);
+    ghostVal.textContent = pct + "%";
+  });
+
+  fadeEl.addEventListener("input", () => {
+    const val = parseFloat(fadeEl.value);
+    fadeVal.textContent = val === 0 ? "Cut (0s)" : val.toFixed(1) + "s";
+  });
+
+  fsBtn.addEventListener("click", () => {
+    if (!document.fullscreenElement) stageWrap.requestFullscreen().catch(() => {});
+    else document.exitFullscreen();
+  });
+
+  // Initialize
+  canvas.width = 1280;
+  canvas.height = 720;
+  ctx.fillStyle = "#050506";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  requestAnimationFrame(renderLoop);
+  loadList();
+</script>
+</body>
+</html>
